@@ -362,6 +362,12 @@ const PRESET_CARDS = [
         })
       ),
   },
+  {
+    id: 'custom',
+    title: "Maurice's Black Market Items",
+    saveType: 'profile',
+    render: renderBlackMarket,
+  },
 ];
 
 let presetMode = 'apply';
@@ -390,10 +396,143 @@ function createElement(tag, className, text) {
   return node;
 }
 
+// Load the Black Market lookup from its source CSV once per page.
+let BLACK_MARKET_ITEMS = null;
+let blackMarketLoadPromise = null;
+let blackMarketLoadError = null;
+
+function parseBlackMarketCsv(csv) {
+  const rows = [];
+  let row = [], field = '', quoted = false;
+  csv = csv.replace(/^\uFEFF/, '');
+  for (let i = 0; i < csv.length; i++) {
+    const c = csv[i];
+    if (c === '"') {
+      if (quoted && csv[i + 1] === '"') { field += '"'; i++; }
+      else quoted = !quoted;
+    } else if (!quoted && c === ',') {
+      row.push(field); field = '';
+    } else if (!quoted && (c === '\n' || c === '\r')) {
+      if (c === '\r' && csv[i + 1] === '\n') i++;
+      row.push(field); rows.push(row); row = []; field = '';
+    } else field += c;
+  }
+  if (quoted) throw new Error('Unclosed CSV quote');
+  row.push(field); rows.push(row);
+  const header = rows.shift().map(value => value.trim());
+  const columns = ['name_en', 'blackmarket_itemtype', 'blackmarket_itemcomp']
+    .map(name => header.indexOf(name));
+  if (columns.includes(-1)) throw new Error('Missing required CSV columns');
+  const items = rows.filter(row => row.some(value => value.trim()))
+    .map(row => columns.map(index => (row[index] ?? '').trim()));
+  if (!items.length || items.some(row => row.some(value => !value))) {
+    throw new Error('Empty or incomplete Black Market item data');
+  }
+  return items;
+}
+
+function loadBlackMarketItems() {
+  if (!blackMarketLoadPromise) {
+    blackMarketLoadPromise = fetch('data/black_market.csv', { cache: 'no-cache' })
+      .then(response => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.text();
+      })
+      .then(csv => { BLACK_MARKET_ITEMS = parseBlackMarketCsv(csv); })
+      .catch(error => { blackMarketLoadError = error.message; })
+      .then(() => { renderPresets(); });
+  }
+  return blackMarketLoadPromise;
+}
+
+function readBlackMarketItems() {
+  if (!editor || !saveLoaded || !isProfileSave) return null;
+  try {
+    const data = jsyaml.load(editor.getValue());
+    const items = data?.domains?.local?.shared?.blackmarket_items;
+    return Array.isArray(items) && items.length === 2 &&
+      items.every(item => item && typeof item.blackmarket_itemtype === 'string' &&
+        typeof item.blackmarket_itemcomp === 'string') ? items : null;
+  } catch {
+    return null;
+  }
+}
+
+function blackMarketSignature() {
+  return JSON.stringify(readBlackMarketItems()?.map(item =>
+    [item.blackmarket_itemtype, item.blackmarket_itemcomp]) ?? null);
+}
+
+function renderBlackMarket(cardEl) {
+  const items = readBlackMarketItems();
+  if (!items) {
+    cardEl.appendChild(createElement('span', '', 'Load a profile with two Black Market items.'));
+    return;
+  }
+  if (!BLACK_MARKET_ITEMS) {
+    cardEl.appendChild(createElement('span', '', blackMarketLoadError
+      ? `Could not load Black Market items: ${blackMarketLoadError}. Refresh to retry.`
+      : 'Loading Black Market items...'));
+    if (!blackMarketLoadError) loadBlackMarketItems();
+    return;
+  }
+  items.forEach((item, slot) => {
+    const label = createElement('label', 'blackmarket-label', `Item ${slot + 1}`);
+    label.htmlFor = `blackmarket-item-${slot}`;
+    const search = createElement('input', 'blackmarket-search');
+    search.type = 'text';
+    search.placeholder = 'Search items...';
+    search.setAttribute('aria-label', `Search items for slot ${slot + 1}`);
+    const select = createElement('select', 'blackmarket-select');
+    select.id = label.htmlFor;
+    const current = BLACK_MARKET_ITEMS.findIndex(([, type, comp]) =>
+      type === item.blackmarket_itemtype && comp === item.blackmarket_itemcomp);
+    function populate() {
+      select.replaceChildren();
+      if (current === -1) {
+        const option = createElement('option', '', `Unknown: ${item.blackmarket_itemcomp}`);
+        option.value = '-1';
+        option.disabled = true;
+        select.appendChild(option);
+      }
+      const query = search.value.trim().toLowerCase();
+      BLACK_MARKET_ITEMS.forEach(([name], index) => {
+        if (index !== current && !name.toLowerCase().includes(query)) return;
+        const option = createElement('option', '', name);
+        option.value = String(index);
+        select.appendChild(option);
+      });
+      select.value = String(current);
+    }
+    search.oninput = populate;
+    select.onchange = () => {
+      const chosen = BLACK_MARKET_ITEMS[Number(select.value)];
+      if (!chosen || !readBlackMarketItems() || presetMode !== 'apply') return;
+      try {
+        const data = jsyaml.load(editor.getValue());
+        const target = data.domains.local.shared.blackmarket_items[slot];
+        target.blackmarket_itemtype = chosen[1];
+        target.blackmarket_itemcomp = chosen[2];
+        editor.setValue(jsyaml.dump(data, { lineWidth: -1, noRefs: true }));
+        showToast(`Black Market item ${slot + 1}: ${chosen[0]}`, 'apply');
+      } catch (e) {
+        showToast(`Black Market update failed: ${e.message}`, 'error');
+      }
+      renderPresets();
+    };
+    search.disabled = select.disabled = presetMode !== 'apply';
+    populate();
+    cardEl.append(label, search, select);
+  });
+}
+
 /**
  * Renders preset cards for the loaded save type (all cards before a save is loaded).
  */
+let renderedBlackMarket = "null";
+
 function renderPresets() {
+  renderedBlackMarket = blackMarketSignature();
   const scroller = document.getElementById('preset-cards');
   scroller.innerHTML = '';
   // Cards flow into balanced columns so short cards don't leave gaps under them
@@ -415,6 +554,12 @@ function renderPresets() {
     if (card.typed) header.appendChild(createTypesToggle(card.id, expanded));
     if (card.scoped) header.appendChild(createScopeToggle(card.id, scope));
     cardEl.appendChild(header);
+
+    if (card.render) {
+      card.render(cardEl);
+      container.appendChild(cardEl);
+      continue;
+    }
 
     const presets = card.scoped ? card.presets(scope) : card.presets;
     const grid = createElement('div', 'preset-grid');
@@ -623,7 +768,8 @@ require(['vs/editor/editor.main'], function () {
     clearTimeout(changeTimer);
     changeTimer = setTimeout(() => {
       const shared = isSharedProgressionEnabled();
-      if (shared === lastSharedProgression) return;
+      const blackMarket = blackMarketSignature();
+      if (shared === lastSharedProgression && blackMarket === renderedBlackMarket) return;
       lastSharedProgression = shared;
       renderPresets();
     }, 300);

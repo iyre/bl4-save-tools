@@ -801,3 +801,12 @@ a:hover {
   flex-shrink: 0;
   align-self: center;
 }
+
+.blackmarket-label { margin: 0; font-size: 0.9rem; }
+.blackmarket-search[type='text'], .blackmarket-select {
+  width: 100%; max-width: none; min-width: 0; box-sizing: border-box;
+  margin: 0; background: #222; color: #f3f3f3;
+  border: 1px solid #444; border-radius: 5px; padding: 0.5em;
+  font: inherit;
+}
+.blackmarket-select:disabled, .blackmarket-search:disabled { opacity: 0.55; }
